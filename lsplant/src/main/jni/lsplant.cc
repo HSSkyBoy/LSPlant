@@ -119,6 +119,27 @@ std::string generated_class_name;
 std::string generated_source_name;
 std::string generated_field_name;
 std::string generated_method_name;
+std::atomic<uint64_t> generated_class_counter{0};
+std::mutex boot_hook_cl_mutex;
+jobject boot_hook_class_loader = nullptr;
+
+jobject GetSharedBootHookClassLoader(JNIEnv *env) {
+    std::lock_guard<std::mutex> lock(boot_hook_cl_mutex);
+    if (boot_hook_class_loader != nullptr) {
+        return boot_hook_class_loader;
+    }
+    auto path_class_loader = JNI_FindClass(env, "dalvik/system/PathClassLoader");
+    if (!path_class_loader) {
+        return nullptr;
+    }
+    auto cl = JNI_NewObject(env, path_class_loader, path_class_loader_init,
+                            JNI_NewStringUTF(env, "."), nullptr);
+    if (!cl) {
+        return nullptr;
+    }
+    boot_hook_class_loader = JNI_NewGlobalRef(env, cl.get());
+    return boot_hook_class_loader;
+}
 
 InitInfo::MemoryAllocator executable_memory_allocator;
 InitInfo::MemoryRecycler executable_memory_recycler;
@@ -370,7 +391,10 @@ std::tuple<jclass, jfieldID, jmethodID, jmethodID> BuildDex(JNIEnv *env, jobject
                                       : TypeDescriptor::FromDescriptor(static_cast<char>(param)));
     }
 
-    ClassBuilder cbuilder{dex_file.MakeClass(generated_class_name)};
+    const auto unique_class_name =
+        generated_class_name +
+        std::to_string(generated_class_counter.fetch_add(1, std::memory_order_relaxed));
+    ClassBuilder cbuilder{dex_file.MakeClass(unique_class_name)};
     if (!generated_source_name.empty()) cbuilder.set_source_file(generated_source_name);
 
     auto hooker_type = TypeDescriptor::FromClassname(hooker_class.data());
@@ -465,15 +489,17 @@ std::tuple<jclass, jfieldID, jmethodID, jmethodID> BuildDex(JNIEnv *env, jobject
         }
     }
 
-    if (auto path_class_loader = JNI_FindClass(env, "dalvik/system/PathClassLoader");
-        java_dex_file) {
-        auto my_cl = JNI_NewObject(env, path_class_loader, path_class_loader_init,
-                                   JNI_NewStringUTF(env, "."), class_loader);
-        target_class =
-            JNI_Cast<jclass>(
-                JNI_CallObjectMethod(env, java_dex_file, load_class,
-                                     JNI_NewStringUTF(env, generated_class_name.data()), my_cl))
-                .release();
+    if (java_dex_file) {
+        jobject target_loader =
+            class_loader != nullptr ? class_loader : GetSharedBootHookClassLoader(env);
+        if (target_loader != nullptr) {
+            target_class =
+                JNI_Cast<jclass>(
+                    JNI_CallObjectMethod(env, java_dex_file, load_class,
+                                         JNI_NewStringUTF(env, unique_class_name.data()),
+                                         target_loader))
+                    .release();
+        }
     }
 
     if (target_class) {
