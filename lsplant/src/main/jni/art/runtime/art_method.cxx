@@ -1,12 +1,10 @@
 module;
 
-#include <atomic>
-#include <memory>
-#include <string>
-
 #include "logging.hpp"
 
 export module lsplant:art_method;
+
+import std;
 
 import :common;
 import hook_helper;
@@ -143,7 +141,7 @@ public:
     bool IsAbstract() { return GetAccessFlags() & kAccAbstract; }
     bool IsConstructor() { return GetAccessFlags() & kAccConstructor; }
 
-    void CopyFrom(const ArtMethod *other) { memcpy(this, other, art_method_size); }
+    void CopyFrom(const ArtMethod *other) { std::memcpy(this, other, art_method_size); }
 
     void SetEntryPoint(void *entry_point) {
         *reinterpret_cast<void **>(reinterpret_cast<uintptr_t>(this) + entry_point_offset) =
@@ -325,7 +323,7 @@ public:
         } else if (sdk_int >= kSdkS) {
             kAccPreCompiled = 0x00800000;
         }
-        if (sdk_int < kSdkQ) kAccFastInterpreterToInterpreterInvoke = 0;
+        if (sdk_int < kSdkQ || sdk_int >= kSdkTiramisu) kAccFastInterpreterToInterpreterInvoke = 0;
         if (sdk_int < kSdkOreo) kAccIntrinsic = 0;
 
         if (sdk_int >= kSdkPie && !handler(SetNotIntrinsic_)) {
@@ -378,8 +376,6 @@ public:
                 env, JNI_ToReflectedMethod(env, executable, executable_get_name, false).get());
             if (!abstract_method_ || !abstract_method_->IsAbstract()) [[unlikely]] {
                 LOGW("Abstract method Executable.getName not found");
-            } else if (!handler(GetQuickFrameInfo_)) [[unlikely]] {
-                LOGW("Failed to hook GetQuickFrameInfo, hooking proxy method may crash");
             }
         }
         if (sdk_int < kSdkNougat) {
@@ -395,6 +391,13 @@ public:
         }
 
         return true;
+    }
+
+    static void InitHooks(const HookHandler &handler) {
+        if (GetAndroidApiLevel() == kSdkMarshmallow && abstract_method_ &&
+            abstract_method_->IsAbstract() && !handler(GetQuickFrameInfo_)) [[unlikely]] {
+            LOGW("Failed to hook GetQuickFrameInfo, hooking proxy method may crash");
+        }
     }
 
     static size_t GetEntryPointOffset() { return entry_point_offset; }
